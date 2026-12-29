@@ -69,8 +69,8 @@ Expect<void> FileMgr::setCode(std::vector<Byte> CodeData) {
   return {};
 }
 
-// Read one byte. See "include/loader/filemgr.h".
-Expect<Byte> FileMgr::readByte() {
+// Slow path for reading one byte. See "include/loader/filemgr.h".
+Expect<Byte> FileMgr::readByteSlow() {
   if (unlikely(Status != ErrCode::Value::Success)) {
     return Unexpect(Status);
   }
@@ -96,8 +96,8 @@ Expect<std::vector<Byte>> FileMgr::readBytes(size_t SizeToRead) {
   return Buf;
 }
 
-// Decode and read an unsigned int. See "include/loader/filemgr.h".
-Expect<uint32_t> FileMgr::readU32() {
+// Slow path for decoding an unsigned int. See "include/loader/filemgr.h".
+Expect<uint32_t> FileMgr::readU32Slow() {
   if (unlikely(Status != ErrCode::Value::Success)) {
     return Unexpect(Status);
   }
@@ -125,9 +125,10 @@ Expect<uint32_t> FileMgr::readU32() {
   return Result;
 }
 
-// Decode and read an unsigned long long int. See "include/loader/filemgr.h".
-Expect<uint64_t> FileMgr::readU64() {
-  if (Status != ErrCode::Value::Success) {
+// Slow path for decoding an unsigned long long int. See
+// "include/loader/filemgr.h".
+Expect<uint64_t> FileMgr::readU64Slow() {
+  if (unlikely(Status != ErrCode::Value::Success)) {
     return Unexpect(Status);
   }
   // Set the flag to the start offset.
@@ -227,13 +228,14 @@ template <typename RetType, size_t N> Expect<RetType> FileMgr::readSN() {
   return Result;
 }
 
-Expect<int64_t> FileMgr::readS33() { return readSN<int64_t, 33>(); }
+Expect<int64_t> FileMgr::readS33Slow() { return readSN<int64_t, 33>(); }
 
-// Decode and read a signed int. See "include/loader/filemgr.h".
-Expect<int32_t> FileMgr::readS32() { return readSN<int32_t, 32>(); }
+// Slow path for decoding a signed int. See "include/loader/filemgr.h".
+Expect<int32_t> FileMgr::readS32Slow() { return readSN<int32_t, 32>(); }
 
-// Decode and read a signed long long int. See "include/loader/filemgr.h".
-Expect<int64_t> FileMgr::readS64() { return readSN<int64_t, 64>(); }
+// Slow path for decoding a signed long long int. See
+// "include/loader/filemgr.h".
+Expect<int64_t> FileMgr::readS64Slow() { return readSN<int64_t, 64>(); }
 
 // Copy bytes to a float. See "include/loader/filemgr.h".
 Expect<float> FileMgr::readF32() {
@@ -306,13 +308,6 @@ Expect<std::string> FileMgr::readName() {
     return Unexpect(Status);
   }
   return Str;
-}
-
-// Peek one byte. See "include/loader/filemgr.h".
-Expect<Byte> FileMgr::peekByte() {
-  EXPECTED_TRY(Byte B, readByte());
-  Pos--;
-  return B;
 }
 
 // Get the file header type. See "include/loader/filemgr.h".

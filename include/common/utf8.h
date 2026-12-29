@@ -16,7 +16,12 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string_view>
+
+#if defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+#endif
 
 namespace WasmEdge {
 
@@ -64,8 +69,56 @@ inline size_t utf8SequenceLength(std::string_view Data, size_t Pos) noexcept {
 
 /// Return true if Data is valid UTF-8.
 inline bool isValidUTF8(std::string_view Data) noexcept {
+  const char *Ptr = Data.data();
+  const size_t Size = Data.size();
   size_t I = 0;
-  while (I < Data.size()) {
+  while (I < Size) {
+    if (static_cast<uint8_t>(Ptr[I]) <= 0x7F) {
+      if (I + sizeof(uint64_t) <= Size) {
+#if defined(__SSE2__) || defined(_M_X64)
+        while (I + 32 <= Size) {
+          const __m128i V0 =
+              _mm_loadu_si128(reinterpret_cast<const __m128i *>(Ptr + I));
+          const __m128i V1 =
+              _mm_loadu_si128(reinterpret_cast<const __m128i *>(Ptr + I + 16));
+          if (_mm_movemask_epi8(_mm_or_si128(V0, V1)) != 0) {
+            break;
+          }
+          I += 32;
+        }
+        if (I + 16 <= Size) {
+          const __m128i V =
+              _mm_loadu_si128(reinterpret_cast<const __m128i *>(Ptr + I));
+          if (_mm_movemask_epi8(V) == 0) {
+            I += 16;
+          }
+        }
+#else
+        while (I + 16 <= Size) {
+          uint64_t W0 = 0;
+          uint64_t W1 = 0;
+          std::memcpy(&W0, Ptr + I, sizeof(W0));
+          std::memcpy(&W1, Ptr + I + 8, sizeof(W1));
+          if (((W0 | W1) & UINT64_C(0x8080808080808080)) != 0) {
+            break;
+          }
+          I += 16;
+        }
+#endif
+        while (I + sizeof(uint64_t) <= Size) {
+          uint64_t Word = 0;
+          std::memcpy(&Word, Ptr + I, sizeof(Word));
+          if ((Word & UINT64_C(0x8080808080808080)) != 0) {
+            break;
+          }
+          I += sizeof(uint64_t);
+        }
+      }
+      while (I < Size && static_cast<uint8_t>(Ptr[I]) <= 0x7F) {
+        ++I;
+      }
+      continue;
+    }
     const size_t Len = utf8SequenceLength(Data, I);
     if (Len == 0) {
       return false;

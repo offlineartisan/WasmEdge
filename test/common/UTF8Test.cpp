@@ -4,7 +4,9 @@
 #include "common/utf8.h"
 
 #include <gtest/gtest.h>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -64,6 +66,83 @@ TEST(UTF8Test, IsValidUTF8) {
   EXPECT_FALSE(isValidUTF8("\xC2\x41"sv));
   EXPECT_FALSE(isValidUTF8("\xF8\x88\x80\x80\x80"sv));
   EXPECT_FALSE(isValidUTF8("\xFF"sv));
+}
+
+TEST(UTF8Test, AsciiFastPathBoundaries) {
+  // Pure ASCII across lengths 0..128 and unaligned offsets 0..31 to cover
+  // scalar, 8B SWAR, 16B SSE2/SWAR, and 32B SSE2 loops plus tails.
+  std::string AsciiBuf(192, 'a');
+  for (size_t Off = 0; Off < 32; ++Off) {
+    for (size_t Len = 0; Len <= 128; ++Len) {
+      EXPECT_TRUE(isValidUTF8(std::string_view(AsciiBuf.data() + Off, Len)));
+    }
+  }
+
+  // Valid multi-byte sequences embedded at every offset 0..66 inside ASCII.
+  const std::vector<std::string_view> ValidSeqs = {
+      "\xC2\x80"sv,     "\xDF\xBF"sv,         "\xE0\xA0\x80"sv,
+      "\xE2\x82\xAC"sv, "\xF0\x9F\x98\x80"sv, "\xF4\x8F\xBF\xBF"sv,
+  };
+  for (std::string_view Seq : ValidSeqs) {
+    for (size_t Off = 0; Off <= 66; ++Off) {
+      std::string S(Off, 'x');
+      S.append(Seq);
+      EXPECT_TRUE(isValidUTF8(S));
+      S.append(40, 'y');
+      EXPECT_TRUE(isValidUTF8(S));
+    }
+  }
+
+  // Invalid byte sequences embedded at every offset 0..66 inside ASCII.
+  const std::vector<std::string_view> InvalidSeqs = {
+      "\x80"sv,
+      "\xBF"sv,
+      "\xC0\x80"sv,
+      "\xC1\xBF"sv,
+      "\xC2\x41"sv,
+      "\xE0\x9F\xBF"sv,
+      "\xED\xA0\x80"sv,
+      "\xED\xBF\xBF"sv,
+      "\xF0\x8F\xBF\xBF"sv,
+      "\xF4\x90\x80\x80"sv,
+      "\xFF"sv,
+  };
+  for (std::string_view Seq : InvalidSeqs) {
+    for (size_t Off = 0; Off <= 66; ++Off) {
+      std::string S(Off, 'a');
+      S.append(Seq);
+      EXPECT_FALSE(isValidUTF8(S));
+      S.append(40, 'b');
+      EXPECT_FALSE(isValidUTF8(S));
+    }
+  }
+
+  // Truncated multi-byte sequences at every tail offset 0..66.
+  const std::vector<std::string_view> TruncSeqs = {
+      "\xC2"sv,
+      "\xE2\x82"sv,
+      "\xF0\x9F\x98"sv,
+  };
+  for (std::string_view Seq : TruncSeqs) {
+    for (size_t Off = 0; Off <= 66; ++Off) {
+      std::string S(Off, 'm');
+      S.append(Seq);
+      EXPECT_FALSE(isValidUTF8(S));
+    }
+  }
+
+  // Pure non-ASCII and alternating ASCII/non-ASCII inputs.
+  std::string NonAscii;
+  std::string Alternating;
+  for (int I = 0; I < 64; ++I) {
+    NonAscii.append("\xC3\xA9\xE4\xB8\xAD\xF0\x9F\x98\x80"sv);
+    Alternating.push_back('z');
+    Alternating.append("\xC3\xA9"sv);
+  }
+  EXPECT_TRUE(isValidUTF8(NonAscii));
+  EXPECT_TRUE(isValidUTF8(Alternating));
+  NonAscii[99] = '\x80';
+  EXPECT_FALSE(isValidUTF8(NonAscii));
 }
 
 } // namespace

@@ -55,27 +55,78 @@ public:
   Expect<void> setCode(std::vector<Byte> CodeData);
 
   /// Read one byte.
-  Expect<Byte> readByte();
+  Expect<Byte> readByte() {
+    if (likely(Status == ErrCode::Value::Success && Pos < Size)) {
+      LastPos = Pos;
+      return Data[Pos++];
+    }
+    return readByteSlow();
+  }
 
   /// Read bytes into a vector.
   Expect<std::vector<Byte>> readBytes(size_t SizeToRead);
 
   /// Read an unsigned int.
-  Expect<uint32_t> readU32();
+  Expect<uint32_t> readU32() {
+    if (likely(Status == ErrCode::Value::Success && Pos < Size)) {
+      const Byte B = Data[Pos];
+      if (likely((B & 0x80U) == 0)) {
+        LastPos = Pos++;
+        return static_cast<uint32_t>(B);
+      }
+    }
+    return readU32Slow();
+  }
 
   /// Read an unsigned long long int.
-  Expect<uint64_t> readU64();
+  Expect<uint64_t> readU64() {
+    if (likely(Status == ErrCode::Value::Success && Pos < Size)) {
+      const Byte B = Data[Pos];
+      if (likely((B & 0x80U) == 0)) {
+        LastPos = Pos++;
+        return static_cast<uint64_t>(B);
+      }
+    }
+    return readU64Slow();
+  }
 
   template <typename Ret, size_t N> Expect<Ret> readSN();
 
   /// Read a signed int.
-  Expect<int32_t> readS32();
+  Expect<int32_t> readS32() {
+    if (likely(Status == ErrCode::Value::Success && Pos < Size)) {
+      const Byte B = Data[Pos];
+      if (likely((B & 0x80U) == 0)) {
+        LastPos = Pos++;
+        return static_cast<int32_t>(B ^ 0x40U) - 0x40;
+      }
+    }
+    return readS32Slow();
+  }
 
   /// Read a S33.
-  Expect<int64_t> readS33();
+  Expect<int64_t> readS33() {
+    if (likely(Status == ErrCode::Value::Success && Pos < Size)) {
+      const Byte B = Data[Pos];
+      if (likely((B & 0x80U) == 0)) {
+        LastPos = Pos++;
+        return static_cast<int64_t>(B ^ 0x40U) - 0x40;
+      }
+    }
+    return readS33Slow();
+  }
 
   /// Read a signed long long int.
-  Expect<int64_t> readS64();
+  Expect<int64_t> readS64() {
+    if (likely(Status == ErrCode::Value::Success && Pos < Size)) {
+      const Byte B = Data[Pos];
+      if (likely((B & 0x80U) == 0)) {
+        LastPos = Pos++;
+        return static_cast<int64_t>(B ^ 0x40U) - 0x40;
+      }
+    }
+    return readS64Slow();
+  }
 
   /// Read a float.
   Expect<float> readF32();
@@ -87,7 +138,13 @@ public:
   Expect<std::string> readName();
 
   /// Peek one byte.
-  Expect<Byte> peekByte();
+  Expect<Byte> peekByte() {
+    if (likely(Status == ErrCode::Value::Success && Pos < Size)) {
+      LastPos = Pos;
+      return Data[Pos];
+    }
+    return readByteSlow();
+  }
 
   /// Get the file header type.
   FileHeader getHeaderType();
@@ -133,6 +190,13 @@ public:
   }
 
 private:
+  Expect<Byte> readByteSlow();
+  Expect<uint32_t> readU32Slow();
+  Expect<uint64_t> readU64Slow();
+  Expect<int32_t> readS32Slow();
+  Expect<int64_t> readS33Slow();
+  Expect<int64_t> readS64Slow();
+
   /// Helper function for reading bytes into a vector.
   Expect<void> readBytes(Span<Byte> Buffer);
 

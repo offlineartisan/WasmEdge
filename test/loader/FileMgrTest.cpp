@@ -961,4 +961,172 @@ TEST(FileMgrTest, VectorPeekByte) {
   EXPECT_EQ(10U, Mgr.getOffset());
 }
 
+TEST(FileMgrTest, FastPathBoundariesAndErrors) {
+  WasmEdge::FileMgr FM;
+
+  // 1. All 256 bytes through peekByte/readByte + LastPos/Pos + EOF + sticky.
+  std::vector<uint8_t> AllBytes(256);
+  for (size_t I = 0; I < 256; ++I) {
+    AllBytes[I] = static_cast<uint8_t>(I);
+  }
+  ASSERT_TRUE(FM.setCode(AllBytes));
+  for (size_t I = 0; I < 256; ++I) {
+    auto P = FM.peekByte();
+    ASSERT_TRUE(P);
+    EXPECT_EQ(static_cast<uint8_t>(I), *P);
+    EXPECT_EQ(I, FM.getOffset());
+    EXPECT_EQ(I, FM.getLastOffset());
+
+    auto R = FM.readByte();
+    ASSERT_TRUE(R);
+    EXPECT_EQ(static_cast<uint8_t>(I), *R);
+    EXPECT_EQ(I + 1, FM.getOffset());
+    EXPECT_EQ(I, FM.getLastOffset());
+  }
+  auto EofPeek = FM.peekByte();
+  ASSERT_FALSE(EofPeek);
+  EXPECT_EQ(WasmEdge::ErrCode::Value::UnexpectedEnd, EofPeek.error());
+  EXPECT_EQ(256U, FM.getOffset());
+  EXPECT_EQ(256U, FM.getLastOffset());
+
+  // 2. All 128 single-byte unsigned & signed LEB128 values (0x00..0x7F).
+  std::vector<uint8_t> OneByte(128);
+  for (uint8_t B = 0; B < 128; ++B) {
+    OneByte[B] = B;
+  }
+  ASSERT_TRUE(FM.setCode(OneByte));
+  for (uint8_t B = 0; B < 128; ++B) {
+    FM.seek(B);
+    auto U32 = FM.readU32();
+    ASSERT_TRUE(U32);
+    EXPECT_EQ(static_cast<uint32_t>(B), *U32);
+    EXPECT_EQ(static_cast<uint64_t>(B) + 1, FM.getOffset());
+    EXPECT_EQ(static_cast<uint64_t>(B), FM.getLastOffset());
+
+    FM.seek(B);
+    auto U64 = FM.readU64();
+    ASSERT_TRUE(U64);
+    EXPECT_EQ(static_cast<uint64_t>(B), *U64);
+    EXPECT_EQ(static_cast<uint64_t>(B) + 1, FM.getOffset());
+    EXPECT_EQ(static_cast<uint64_t>(B), FM.getLastOffset());
+
+    const int32_t ExpS32 =
+        (B < 64) ? static_cast<int32_t>(B) : static_cast<int32_t>(B) - 128;
+    const int64_t ExpS64 = static_cast<int64_t>(ExpS32);
+
+    FM.seek(B);
+    auto S32 = FM.readS32();
+    ASSERT_TRUE(S32);
+    EXPECT_EQ(ExpS32, *S32);
+    EXPECT_EQ(static_cast<uint64_t>(B) + 1, FM.getOffset());
+    EXPECT_EQ(static_cast<uint64_t>(B), FM.getLastOffset());
+
+    FM.seek(B);
+    auto S33 = FM.readS33();
+    ASSERT_TRUE(S33);
+    EXPECT_EQ(ExpS64, *S33);
+    EXPECT_EQ(static_cast<uint64_t>(B) + 1, FM.getOffset());
+    EXPECT_EQ(static_cast<uint64_t>(B), FM.getLastOffset());
+
+    FM.seek(B);
+    auto S64 = FM.readS64();
+    ASSERT_TRUE(S64);
+    EXPECT_EQ(ExpS64, *S64);
+    EXPECT_EQ(static_cast<uint64_t>(B) + 1, FM.getOffset());
+    EXPECT_EQ(static_cast<uint64_t>(B), FM.getLastOffset());
+  }
+
+  // 3. Error precedence & sticky status preservation (Pos/LastPos untouched
+  //    when entering with Status != Success even if Pos < Size).
+  {
+    // 5th byte 0x90 has both overflow bit (0x10) and continuation bit (0x80):
+    // readU32 reports IntegerTooLarge before IntegerTooLong and leaves Pos=5
+    // with trailing bytes unread.
+    std::vector<uint8_t> Buf = {0x80, 0x80, 0x80, 0x80, 0x90, 0x05, 0x06};
+    ASSERT_TRUE(FM.setCode(Buf));
+    auto R = FM.readU32();
+    ASSERT_FALSE(R);
+    EXPECT_EQ(WasmEdge::ErrCode::Value::IntegerTooLarge, R.error());
+    EXPECT_EQ(5U, FM.getOffset());
+    EXPECT_EQ(0U, FM.getLastOffset());
+
+    // Subsequent fast-path calls must preserve sticky error, Pos, and LastPos.
+    auto StickyByte = FM.readByte();
+    ASSERT_FALSE(StickyByte);
+    EXPECT_EQ(WasmEdge::ErrCode::Value::IntegerTooLarge, StickyByte.error());
+    EXPECT_EQ(5U, FM.getOffset());
+    EXPECT_EQ(0U, FM.getLastOffset());
+
+    auto StickyPeek = FM.peekByte();
+    ASSERT_FALSE(StickyPeek);
+    EXPECT_EQ(WasmEdge::ErrCode::Value::IntegerTooLarge, StickyPeek.error());
+    EXPECT_EQ(5U, FM.getOffset());
+    EXPECT_EQ(0U, FM.getLastOffset());
+
+    auto StickyU32 = FM.readU32();
+    ASSERT_FALSE(StickyU32);
+    EXPECT_EQ(WasmEdge::ErrCode::Value::IntegerTooLarge, StickyU32.error());
+    EXPECT_EQ(5U, FM.getOffset());
+    EXPECT_EQ(0U, FM.getLastOffset());
+
+    auto StickyU64 = FM.readU64();
+    ASSERT_FALSE(StickyU64);
+    EXPECT_EQ(WasmEdge::ErrCode::Value::IntegerTooLarge, StickyU64.error());
+    EXPECT_EQ(5U, FM.getOffset());
+    EXPECT_EQ(0U, FM.getLastOffset());
+
+    auto StickyS32 = FM.readS32();
+    ASSERT_FALSE(StickyS32);
+    EXPECT_EQ(WasmEdge::ErrCode::Value::IntegerTooLarge, StickyS32.error());
+    EXPECT_EQ(5U, FM.getOffset());
+    EXPECT_EQ(0U, FM.getLastOffset());
+
+    auto StickyS33 = FM.readS33();
+    ASSERT_FALSE(StickyS33);
+    EXPECT_EQ(WasmEdge::ErrCode::Value::IntegerTooLarge, StickyS33.error());
+    EXPECT_EQ(5U, FM.getOffset());
+    EXPECT_EQ(0U, FM.getLastOffset());
+
+    auto StickyS64 = FM.readS64();
+    ASSERT_FALSE(StickyS64);
+    EXPECT_EQ(WasmEdge::ErrCode::Value::IntegerTooLarge, StickyS64.error());
+    EXPECT_EQ(5U, FM.getOffset());
+    EXPECT_EQ(0U, FM.getLastOffset());
+  }
+
+  // 4. U64 10th byte precedence (0x82 -> IntegerTooLarge; 0x80 -> TooLong)
+  //    and S33 boundaries (2^32 - 1, -2^32, overflow).
+  {
+    std::vector<uint8_t> U64Large = {0x80, 0x80, 0x80, 0x80, 0x80,
+                                     0x80, 0x80, 0x80, 0x80, 0x82};
+    ASSERT_TRUE(FM.setCode(U64Large));
+    auto R1 = FM.readU64();
+    ASSERT_FALSE(R1);
+    EXPECT_EQ(WasmEdge::ErrCode::Value::IntegerTooLarge, R1.error());
+
+    std::vector<uint8_t> U64Long = {0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+                                    0x80, 0x80, 0x80, 0x80, 0x00};
+    ASSERT_TRUE(FM.setCode(U64Long));
+    auto R2 = FM.readU64();
+    ASSERT_FALSE(R2);
+    EXPECT_EQ(WasmEdge::ErrCode::Value::IntegerTooLong, R2.error());
+
+    std::vector<uint8_t> S33Bounds = {
+        0xFF, 0xFF, 0xFF, 0xFF, 0x0F, // (1LL << 32) - 1
+        0x80, 0x80, 0x80, 0x80, 0x70, // -(1LL << 32)
+        0x80, 0x80, 0x80, 0x80, 0x10, // IntegerTooLarge
+    };
+    ASSERT_TRUE(FM.setCode(S33Bounds));
+    auto S33Max = FM.readS33();
+    ASSERT_TRUE(S33Max);
+    EXPECT_EQ((INT64_C(1) << 32) - 1, *S33Max);
+    auto S33Min = FM.readS33();
+    ASSERT_TRUE(S33Min);
+    EXPECT_EQ(-(INT64_C(1) << 32), *S33Min);
+    auto S33Err = FM.readS33();
+    ASSERT_FALSE(S33Err);
+    EXPECT_EQ(WasmEdge::ErrCode::Value::IntegerTooLarge, S33Err.error());
+  }
+}
+
 } // namespace
